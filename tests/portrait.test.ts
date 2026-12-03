@@ -153,3 +153,52 @@ test('五官 2× 重要性采样权重图与实时表情驱动形变正确性', 
   }
   assert.ok(maxDelta > 0.01 && maxDelta < 1.5, `期望实时表情产生合理位移，实际 maxDelta=${maxDelta}`)
 })
+
+test('高反差眼镜框与暗部保持真黑位，亮部与边缘密度高于纯黑暗沟', () => {
+  const face = makeFace(0.5, 0.5, 0.5, 0.6)
+  const crop = { x: 0.1, y: 0.1, w: 0.8, h: 0.8 }
+  const width = 64
+  const height = 64
+  const data = new Uint8ClampedArray(width * height * 4)
+
+  // 左半受光脸颊 (高亮度暖肤色)，右半含一块纯暗眼镜框区域 (RGB ~ 8,8,10)
+  for (let y = 8; y < height - 8; y++) {
+    for (let x = 8; x < width - 8; x++) {
+      const idx = (y * width + x) * 4
+      const inDarkFrame = x >= 36 && x <= 50 && y >= 22 && y <= 38
+      if (inDarkFrame) {
+        data[idx] = 8
+        data[idx + 1] = 8
+        data[idx + 2] = 10
+      } else {
+        data[idx] = 210
+        data[idx + 1] = 175
+        data[idx + 2] = 155
+      }
+      data[idx + 3] = 255
+    }
+  }
+
+  const depthGrid = new Float32Array(64 * 64).fill(0.15)
+  const art = samplePortrait({ width, height, data }, depthGrid, 64, face, crop, 3200, 0.7)
+
+  let brightCount = 0
+  let darkRegionCount = 0
+  let darkMaxChannel = 0
+  for (let i = 0; i < 3200; i++) {
+    const o = i * 3
+    const x = art.xyz[o]
+    const y = art.xyz[o + 1]
+    const luma = art.rgb[o] * 0.2126 + art.rgb[o + 1] * 0.7152 + art.rgb[o + 2] * 0.0722
+    // 暗镜框位于中心偏右中上区域；左侧脸颊 x < -0.2
+    if (x > 0.2 && x < 1.2 && y > -0.3 && y < 0.5 && luma < 0.12) {
+      darkRegionCount++
+      darkMaxChannel = Math.max(darkMaxChannel, art.rgb[o], art.rgb[o + 1], art.rgb[o + 2])
+    } else if (x < -0.2 && luma > 0.35) {
+      brightCount++
+    }
+  }
+
+  assert.ok(brightCount > darkRegionCount * 2, `期望亮区采样数(${brightCount})显著高于纯暗沟(${darkRegionCount})`)
+  assert.ok(darkMaxChannel < 0.15, `期望暗沟保留真黑位不被抬灰，实际 max=${darkMaxChannel}`)
+})

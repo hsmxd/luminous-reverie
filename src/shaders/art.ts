@@ -2,14 +2,14 @@ export const vertex = `
 attribute vec3 a1,a2,a3,c0,c1,c2,c3;
 #ifdef ARTWORK
 attribute vec3 artP0,artP1,artC0,artC1;
-uniform float artWeight,artBlend,artSpread,artSpacing,artSwirl;
+uniform float artWeight,artBlend,artSpread,artSpacing,artSwirl,artPortrait;
 #endif
 attribute float seed;
 uniform vec4 weights;
 uniform float time,pointScale,power,burst,ripple,field,gather,scale,tilt,turn,faceCharge,shockAge,hologram;
 uniform vec2 origin,hand,velocity,wave;
 varying vec3 ink;
-varying float alpha,glint,vWorldY,vHologram;
+varying float alpha,glint,vWorldY,vHologram,vPortrait,vArtZ;
 mat2 rot(float a){return mat2(cos(a),sin(a),-sin(a),cos(a));}
 vec3 dye(float t){
   vec3 ice=vec3(.42,.74,1.), lilac=vec3(.70,.63,.99), rose=vec3(.97,.74,.88), gold=vec3(1.,.88,.66);
@@ -28,8 +28,10 @@ void main(){
   vec3 p=d*weights.x+b*weights.y+f*weights.z+m*weights.w;
   vec3 col=c0*weights.x+c1*weights.y+c2*weights.z+c3*weights.w;
   p+=.012*vec3(sin(time*.7+p.y*3.+seed*6.),cos(time*.57+p.x*3.+seed*6.),sin(time*.46+seed*7.));
+  vPortrait=0.;vArtZ=0.;
   #ifdef ARTWORK
   vec3 rest=mix(artP0,artP1,artBlend);
+  vPortrait=artPortrait*artWeight;vArtZ=rest.z;
   float a=seed*452.4,z=fract(seed*593.2)*2.-1.;
   float radius=1.05+1.4*sqrt(fract(seed*953.67));
   vec3 dust=vec3(cos(a)*sqrt(1.-z*z)*1.28,z*.85,sin(a)*sqrt(1.-z*z))*radius;
@@ -80,35 +82,47 @@ void main(){
   #ifdef ARTWORK
   float sparkArt=step(.984,seed)*(.68+.32*sin(time*1.65+seed*200.));
   float spacing=artSpacing*12./(-mv.z);
-  float artSize=clamp(spacing*(1.78+.78*seed)+sparkArt*2.4*pointScale,1.05,7.4*pointScale);
-  gl_PointSize=mix(gl_PointSize,artSize,artWeight);
-  glint=mix(glint,sparkArt,artWeight);
-  ink=mix(ink,mix(artC0,artC1,artBlend)+.10*rippleBand+vec3(.06,.05,.08)*sparkArt+vec3(.20,.14,.22)*faceCharge*.42+vec3(.18,.26,.34)*shockBand,artWeight);
-  alpha=mix(alpha,clamp(spacing*spacing*1.52,.11,.94)*(.76+.24*seed)*(.88+.12*power),artWeight);
+  vec3 artCol=mix(artC0,artC1,artBlend);
+  float artLuma=dot(artCol,vec3(.2126,.7152,.0722));
+  float normalSize=clamp(spacing*(1.78+.78*seed)+sparkArt*2.4*pointScale,1.05,7.4*pointScale);
+  float portraitSize=clamp(spacing*(.84+.50*artLuma+.18*seed)+sparkArt*.75*pointScale*artLuma,.95,3.5*pointScale);
+  gl_PointSize=mix(gl_PointSize,mix(normalSize,portraitSize,artPortrait),artWeight);
+  glint=mix(glint,sparkArt*mix(1.,.25,artPortrait),artWeight);
+  ink=mix(ink,artCol+.10*rippleBand+vec3(.06,.05,.08)*sparkArt*mix(1.,.3,artPortrait)+vec3(.20,.14,.22)*faceCharge*.42+vec3(.18,.26,.34)*shockBand,artWeight);
+  float baseArtAlpha=clamp(spacing*spacing*1.52,.11,.94)*(.76+.24*seed)*(.88+.12*power);
+  float portraitAlpha=baseArtAlpha*(.24+.76*smoothstep(.02,.52,artLuma));
+  alpha=mix(alpha,mix(baseArtAlpha,portraitAlpha,artPortrait),artWeight);
   #endif
   alpha*=mix(1.,.19+.19*seed,smoothstep(.86,1.,gather));
 }`
 
 export const fragment = `
 uniform float time;
-varying vec3 ink;varying float alpha,glint,vWorldY,vHologram;
+varying vec3 ink;varying float alpha,glint,vWorldY,vHologram,vPortrait,vArtZ;
 void main(){
  vec2 uv=gl_PointCoord-.5;float r=length(uv)*2.;
  if(r>1.)discard;
- float dotLight=exp(-5.4*r*r);
+ float dotLight=exp(-mix(5.4,9.2,vPortrait)*r*r);
  float core=glint*(exp(-24.*abs(uv.x))*exp(-5.*abs(uv.y))+exp(-24.*abs(uv.y))*exp(-5.*abs(uv.x)))*.38;
  vec3 finalInk=ink;
  float finalAlpha=(dotLight+core)*alpha;
- // 科幻全息扫描线模式：冰青星金全息映射 + 流动扫描波纹 + 细密栅格（控光防过曝）
  if(vHologram>.005){
    float luma=dot(ink,vec3(.2126,.7152,.0722));
-   vec3 holoBase=mix(vec3(.14,.58,.92),vec3(.62,.94,1.),smoothstep(.15,.88,luma));
-   float scanWave=.5+.5*sin(vWorldY*16.-time*3.8);
-   float scanBright=pow(scanWave,5.);
-   float grid=.84+.16*sin(vWorldY*68.);
-   vec3 holoCol=(holoBase*grid+vec3(.24,.32,.40)*scanBright)*.88;
+   // 高反差 S 曲线：严格保住瞳孔、眼镜框、眉眼鼻唇暗沟的纯黑底，绝不抬灰
+   float tone=smoothstep(.03,.80,pow(clamp(luma,0.,1.),1.15));
+   float depthShade=clamp(1.+vArtZ*.34*vPortrait,.76,1.28);
+   float sculpted=clamp(tone*depthShade,0.,1.);
+   vec3 darkHolo=vec3(.005,.02,.055);
+   vec3 midHolo=vec3(.05,.48,.88);
+   vec3 hiHolo=vec3(.68,.96,1.);
+   vec3 holoBase=mix(mix(darkHolo,midHolo,smoothstep(0.,.46,sculpted)),hiHolo,smoothstep(.44,.98,sculpted));
+   // 细密全息微栅格 + 纤薄柔和流光波（仅调制有亮度的区域，绝不产生粗白斑马横杠）
+   float fineGrid=.88+.12*sin(vWorldY*135.);
+   float scanWave=pow(.5+.5*sin(vWorldY*7.2-time*2.2),10.);
+   vec3 holoCol=holoBase*fineGrid*(1.+.28*scanWave)+vec3(.07,.20,.30)*scanWave*sculpted;
    finalInk=mix(finalInk,holoCol,vHologram);
-   finalAlpha*=mix(1.,.82+.28*scanBright,vHologram);
+   float holoAlpha=finalAlpha*(.18+.88*sculpted)*(.92+.12*scanWave);
+   finalAlpha=mix(finalAlpha,holoAlpha,vHologram);
  }
  gl_FragColor=vec4(finalInk,clamp(finalAlpha,0.,1.));
 }`

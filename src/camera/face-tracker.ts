@@ -50,6 +50,30 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t)
 }
 
+/** 双线性采样全画幅分割置信度图 */
+function sampleMaskBilinear(
+  values: Float32Array,
+  mw: number,
+  mh: number,
+  u: number,
+  v: number
+): number {
+  const gx = Math.max(0, Math.min(mw - 1, u * (mw - 1)))
+  const gy = Math.max(0, Math.min(mh - 1, v * (mh - 1)))
+  const x0 = Math.floor(gx)
+  const y0 = Math.floor(gy)
+  const x1 = Math.min(mw - 1, x0 + 1)
+  const y1 = Math.min(mh - 1, y0 + 1)
+  const tx = gx - x0
+  const ty = gy - y0
+
+  const v00 = values[y0 * mw + x0]
+  const v10 = values[y0 * mw + x1]
+  const v01 = values[y1 * mw + x0]
+  const v11 = values[y1 * mw + x1]
+  return (v00 * (1 - tx) + v10 * tx) * (1 - ty) + (v01 * (1 - tx) + v11 * tx) * ty
+}
+
 /** 探测本地同源模型是否可用，否则回退远程模型地址 */
 async function resolveModelUrl(localPath: string, remoteUrl: string): Promise<string> {
   const localUrl = asset(localPath)
@@ -246,10 +270,10 @@ export class FaceTracker {
     mirrorCtx.drawImage(video, 0, 0, vw, vh)
     mirrorCtx.restore()
 
-    const cropW = Math.min(0.92, Math.max(0.24, face.width * 2.35))
-    const cropH = Math.min(0.96, Math.max(0.28, face.height * 2.35))
+    const cropW = Math.min(0.88, Math.max(0.22, face.width * 1.92))
+    const cropH = Math.min(0.92, Math.max(0.26, face.height * 2.12))
     const rawCx = face.cx
-    const rawCy = face.cy - face.height * 0.06
+    const rawCy = face.cy - face.height * 0.04
     const cropX = Math.max(0, Math.min(1 - cropW, rawCx - cropW * 0.5))
     const cropY = Math.max(0, Math.min(1 - cropH, rawCy - cropH * 0.5))
 
@@ -272,29 +296,39 @@ export class FaceTracker {
       PORTRAIT_HEIGHT
     )
 
-    const segMask = await this.extractPersonMask(outCanvas)
+    // 在完整镜像帧上执行前景分割，确保模型获得完整头肩与背景上下文
+    const segMask = await this.extractPersonMask(mirrorCanvas)
     const imgData = outCtx.getImageData(0, 0, PORTRAIT_WIDTH, PORTRAIT_HEIGHT)
     const pixels = imgData.data
 
+    const faceCenterU = Math.max(0.15, Math.min(0.85, (face.cx - cropX) / cropW))
+    const faceCenterV = Math.max(0.15, Math.min(0.85, (face.cy - cropY) / cropH))
+    const faceRadU = Math.max(0.18, (face.width / cropW) * 0.72)
+    const faceRadV = Math.max(0.22, (face.height / cropH) * 0.78)
+
     for (let y = 0; y < PORTRAIT_HEIGHT; y++) {
       const ny = y / (PORTRAIT_HEIGHT - 1)
+      const fullV = cropY + ny * cropH
       for (let x = 0; x < PORTRAIT_WIDTH; x++) {
         const nx = x / (PORTRAIT_WIDTH - 1)
+        const fullU = cropX + nx * cropW
         const idx = (y * PORTRAIT_WIDTH + x) * 4
 
-        const dx = (nx - 0.5) / 0.46
-        const dy = (ny - 0.52) / 0.48
-        const edgeFade = 1 - smoothstep(0.72, 1.0, Math.hypot(dx, dy))
-
-        let alphaFactor = edgeFade
+        let alphaFactor: number
         if (segMask) {
-          const mx = Math.min(segMask.width - 1, Math.floor(nx * segMask.width))
-          const my = Math.min(segMask.height - 1, Math.floor(ny * segMask.height))
-          const conf = segMask.values[my * segMask.width + mx]
-          alphaFactor *= smoothstep(0.28, 0.68, conf)
+          const conf = sampleMaskBilinear(segMask.values, segMask.width, segMask.height, fullU, fullV)
+          const fgConf = smoothstep(0.42, 0.78, conf)
+          // 画框边缘仅保留轻度防硬切柔边，完整保留真实头肩轮廓，不硬切鹅蛋框
+          const frameFade =
+            (1 - smoothstep(0.86, 1.0, Math.abs(nx - 0.5) / 0.5)) *
+            (1 - smoothstep(0.88, 1.0, Math.abs(ny - 0.5) / 0.5))
+          alphaFactor = fgConf * frameFade
         } else {
-          const tightDist = Math.hypot((nx - 0.5) / 0.36, (ny - 0.48) / 0.42)
-          alphaFactor = 1 - smoothstep(0.65, 1.0, tightDist)
+          // 无分割器兜底：按实际人脸位置自适应头部椭圆 + 颈肩延展轮廓
+          const headDist = Math.hypot((nx - faceCenterU) / faceRadU, (ny - faceCenterV) / faceRadV)
+          const headMask = 1 - smoothstep(0.75, 1.18, headDist)
+          const neckBias = ny > faceCenterV ? 1 - smoothstep(0.55, 1.15, Math.hypot((nx - faceCenterU) / (faceRadU * 1.35), (ny - (faceCenterV + faceRadV * 0.85)) / (faceRadV * 0.95))) : 0
+          alphaFactor = Math.max(headMask, neckBias * 0.85)
         }
         pixels[idx + 3] = Math.round(pixels[idx + 3] * alphaFactor)
       }

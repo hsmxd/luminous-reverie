@@ -141,30 +141,102 @@ export function samplePortrait(
   title = '3D 粒子面容'
 ): Artwork {
   const { width, height, data } = source
+  const totalPixels = width * height
+  const faceCenterU = (face.cx - crop.x) / crop.w
+  const faceCenterV = (face.cy - crop.y) / crop.h
+  const faceRadU = Math.max(0.14, (face.width / crop.w) * 0.62)
+  const faceRadV = Math.max(0.16, (face.height / crop.h) * 0.62)
 
-  // 1. 计算前景平均亮度以执行暗光自适应 Gamma 提亮
-  let lumaSum = 0
-  let alphaSum = 0
-  for (let i = 0; i < width * height; i++) {
-    const a = data[i * 4 + 3] / 255
-    if (a > 0.12) {
+  // 1. 仅统计人脸核心区域像素亮度，免疫背景残余，平衡侧背光阴影与高光过曝
+  const rawLumaArr = new Float32Array(totalPixels)
+  let faceLumaSum = 0
+  let faceAlphaSum = 0
+  let fgLumaSum = 0
+  let fgAlphaSum = 0
+  for (let y = 0; y < height; y++) {
+    const uy = y / Math.max(1, height - 1)
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x
+      const a = data[i * 4 + 3] / 255
       const r = data[i * 4] / 255
       const g = data[i * 4 + 1] / 255
       const b = data[i * 4 + 2] / 255
-      lumaSum += (r * 0.2126 + g * 0.7152 + b * 0.0722) * a
-      alphaSum += a
+      const luma = r * 0.2126 + g * 0.7152 + b * 0.0722
+      rawLumaArr[i] = luma
+      if (a > 0.12) {
+        fgLumaSum += luma * a
+        fgAlphaSum += a
+        const ux = x / Math.max(1, width - 1)
+        if (a > 0.35 && Math.hypot((ux - faceCenterU) / faceRadU, (uy - faceCenterV) / faceRadV) <= 1.05) {
+          faceLumaSum += luma * a
+          faceAlphaSum += a
+        }
+      }
     }
   }
-  const meanLuma = alphaSum > 0 ? lumaSum / alphaSum : 0.5
-  const gamma = meanLuma < 0.42 ? Math.max(0.72, Math.min(0.95, 0.72 + (meanLuma / 0.42) * 0.23)) : 1.0
+  const faceMean = faceAlphaSum > 0 ? faceLumaSum / faceAlphaSum : fgAlphaSum > 0 ? fgLumaSum / fgAlphaSum : 0.5
+  const gamma = faceMean < 0.48 ? Math.max(0.68, Math.min(0.94, 0.68 + (faceMean / 0.48) * 0.26)) : 1.0
 
-  // 2. 构建五官 2× 重要性权重图
+  // 软膝色调映射 + 二维积分图构建
+  const mappedLuma = new Float32Array(totalPixels)
+  const sat = new Float64Array((width + 1) * (height + 1))
+  const stride = width + 1
+  for (let y = 0; y < height; y++) {
+    let rowSum = 0
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x
+      const gLuma = gamma < 0.999 ? Math.pow(rawLumaArr[i], gamma) : rawLumaArr[i]
+      const mapped = Math.max(0, Math.min(1, (gLuma / (1 + 0.38 * gLuma)) * 1.32))
+      mappedLuma[i] = mapped
+      rowSum += mapped
+      sat[(y + 1) * stride + (x + 1)] = sat[y * stride + (x + 1)] + rowSum
+    }
+  }
+
+  // 2. O(1) 积分图 9x9 局部反锐化掩模 + 3x3 Sobel 五官轮廓边缘提取
+  const enhancedLuma = new Float32Array(totalPixels)
+  const edgeMag = new Float32Array(totalPixels)
+  const rad = 4
+  for (let y = 0; y < height; y++) {
+    const y0 = Math.max(0, y - rad)
+    const y1 = Math.min(height - 1, y + rad)
+    for (let x = 0; x < width; x++) {
+      const x0 = Math.max(0, x - rad)
+      const x1 = Math.min(width - 1, x + rad)
+      const area = (x1 - x0 + 1) * (y1 - y0 + 1)
+      const sum =
+        sat[(y1 + 1) * stride + (x1 + 1)] -
+        sat[y0 * stride + (x1 + 1)] -
+        sat[(y1 + 1) * stride + x0] +
+        sat[y0 * stride + x0]
+      const localMean = sum / area
+      const idx = y * width + x
+      enhancedLuma[idx] = Math.max(0, Math.min(1, mappedLuma[idx] + (mappedLuma[idx] - localMean) * 1.25))
+
+      const alpha = data[idx * 4 + 3] / 255
+      if (alpha > 0.25 && x > 0 && x < width - 1 && y > 0 && y < height - 1) {
+        const tl = mappedLuma[(y - 1) * width + (x - 1)]
+        const tc = mappedLuma[(y - 1) * width + x]
+        const tr = mappedLuma[(y - 1) * width + (x + 1)]
+        const ml = mappedLuma[y * width + (x - 1)]
+        const mr = mappedLuma[y * width + (x + 1)]
+        const bl = mappedLuma[(y + 1) * width + (x - 1)]
+        const bc = mappedLuma[(y + 1) * width + x]
+        const br = mappedLuma[(y + 1) * width + (x + 1)]
+        const gx = -tl + tr - 2 * ml + 2 * mr - bl + br
+        const gy = -tl - 2 * tc - tr + bl + 2 * bc + br
+        edgeMag[idx] = Math.min(1, Math.hypot(gx, gy) * 1.65)
+      }
+    }
+  }
+
+  // 3. 构建五官 2× 重要性权重图
   const featGridSize = 48
   const featGrid = buildFeatureWeightGrid(face, crop, featGridSize)
 
-  // 3. 沿 Morton 曲线构造累积权重分布，保证低粒子数前缀也完整覆盖人像
-  const cumulative = new Float64Array(width * height)
-  const pixels = new Uint32Array(width * height)
+  // 4. 沿 Morton 曲线构造累积权重分布（五官 + 边缘高密度 + 暗部负空间留白）
+  const cumulative = new Float64Array(totalPixels)
+  const pixels = new Uint32Array(totalPixels)
   let side = 1
   while (side < Math.max(width, height)) side *= 2
   const compact = (v: number) => {
@@ -189,7 +261,8 @@ export function samplePortrait(
     if (alpha > 0.06) {
       const fx = Math.min(featGridSize - 1, Math.floor((x / Math.max(1, width - 1)) * featGridSize))
       const fy = Math.min(featGridSize - 1, Math.floor((y / Math.max(1, height - 1)) * featGridSize))
-      const weight = alpha * featGrid[fy * featGridSize + fx]
+      const toneWeight = 0.14 + 0.88 * Math.pow(enhancedLuma[idx], 0.95) + 1.55 * edgeMag[idx]
+      const weight = alpha * featGrid[fy * featGridSize + fx] * toneWeight
       totalWeight += weight
       rawAlphaArea += alpha
       pixels[used] = idx
@@ -232,10 +305,12 @@ export function samplePortrait(
   const anchorIdx = new Uint8Array(count * 3)
   const anchorW = new Float32Array(count * 3)
   const faceInfluence = new Float32Array(count)
-  const faceCenterU = (face.cx - crop.x) / crop.w
-  const faceCenterV = (face.cy - crop.y) / crop.h
-  const faceRadU = Math.max(0.14, (face.width / crop.w) * 0.62)
-  const faceRadV = Math.max(0.16, (face.height / crop.h) * 0.62)
+  const leftIris = face.landmarks[468]
+  const rightIris = face.landmarks[473]
+  const irisLU = leftIris ? (leftIris.x - crop.x) / crop.w : -10
+  const irisLV = leftIris ? (leftIris.y - crop.y) / crop.h : -10
+  const irisRU = rightIris ? (rightIris.x - crop.x) / crop.w : -10
+  const irisRV = rightIris ? (rightIris.y - crop.y) / crop.h : -10
 
   let state = 0x735b0def
   const random = () => {
@@ -261,16 +336,13 @@ export function samplePortrait(
     const p = pixel * 4
     const o = i * 3
 
-    let r = data[p] / 255
-    let g = data[p + 1] / 255
-    let b = data[p + 2] / 255
-    if (gamma < 0.999) {
-      r = Math.pow(r, gamma)
-      g = Math.pow(g, gamma)
-      b = Math.pow(b, gamma)
-    }
+    const rRaw = data[p] / 255
+    const gRaw = data[p + 1] / 255
+    const bRaw = data[p + 2] / 255
+    const rawLuma = rawLumaArr[pixel]
+    const luma = enhancedLuma[pixel]
+    const alpha = data[p + 3] / 255
 
-    const luma = r * 0.2126 + g * 0.7152 + b * 0.0722
     const jx = random()
     const jy = random()
     const ux = (px + jx) / width
@@ -281,10 +353,24 @@ export function samplePortrait(
     xyz[o + 1] = (cy - py - jy) * unit
     xyz[o + 2] = depthScale * (0.85 * meshZ + 0.22 * (luma - 0.5) + (random() - 0.5) * 0.03)
 
-    // 柔和防过曝色彩映射：兼容双层 Bloom，保留通透肤色与立体明暗
-    rgb[o] = 0.03 + 0.89 * r
-    rgb[o + 1] = 0.035 + 0.88 * g
-    rgb[o + 2] = 0.05 + 0.88 * b
+    // 真黑位防过曝色彩映射（不抬底灰），保留五官暗线层次，同时给虹膜添加清澈眼神光
+    const scaleC = luma / Math.max(0.025, rawLuma)
+    let cr = Math.min(0.92, rRaw * scaleC)
+    let cg = Math.min(0.92, gRaw * scaleC)
+    let cb = Math.min(0.92, bRaw * scaleC)
+    const irisD2 = Math.min(
+      (ux - irisLU) * (ux - irisLU) + (uy - irisLV) * (uy - irisLV),
+      (ux - irisRU) * (ux - irisRU) + (uy - irisRV) * (uy - irisRV)
+    )
+    if (irisD2 < 0.0001) {
+      cr += 0.20
+      cg += 0.20
+      cb += 0.20
+    }
+    const edgeDim = 0.30 + 0.70 * alpha
+    rgb[o] = Math.min(0.84, cr * edgeDim)
+    rgb[o + 1] = Math.min(0.84, cg * edgeDim)
+    rgb[o + 2] = Math.min(0.84, cb * edgeDim)
 
     // 查找最近的 3 个面部锚点并计算反距离权重
     let i0 = 0, i1 = 1, i2 = 2
