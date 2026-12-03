@@ -3,6 +3,7 @@ import {Panel} from './panel'
 import {Icon} from './icons'
 import {imageSource,palettes,textSource,type Draft,type Source} from '../studio/source'
 import {sampleRaster,type Artwork} from '../studio/sampling'
+import type {CameraStatus} from '../camera/tracker'
 import {settings} from '../config'
 
 type Props={
@@ -12,9 +13,23 @@ type Props={
   change:(draft:Draft)=>void
   close:()=>void
   create:(art:Artwork)=>void
+  camera:CameraStatus
+  faceDetected:boolean
+  capturingFace:boolean
+  hasPortrait:boolean
+  portraitThumbnail?:string
+  liveExpression:boolean
+  hologram:boolean
+  onCaptureFace:()=>void
+  onToggleLiveExpression:(enabled:boolean)=>void
+  onToggleHologram:(enabled:boolean)=>void
 }
 
-export function Studio({draft,change,close,create,replacing,unavailable}:Props){
+export function Studio({
+  draft,change,close,create,replacing,unavailable,
+  camera,faceDetected,capturingFace,hasPortrait,portraitThumbnail,
+  liveExpression,hologram,onCaptureFace,onToggleLiveExpression,onToggleHologram
+}:Props){
   const input=useRef<HTMLInputElement>(null)
   const [result,setResult]=useState<{source?:Source;error?:string;key:object}|null>(null)
   const [failure,setFailure]=useState('')
@@ -23,6 +38,7 @@ export function Studio({draft,change,close,create,replacing,unavailable}:Props){
   const readyKey=useMemo(()=>({kind,text,palette,file,removeBackground}),[kind,text,palette,file,removeBackground])
 
   useEffect(()=>{
+    if(kind==='portrait'){setResult(null);setFailure('');return}
     let live=true
     const key=readyKey;setFailure('')
     const timer=window.setTimeout(async()=>{
@@ -39,7 +55,7 @@ export function Studio({draft,change,close,create,replacing,unavailable}:Props){
   const error=unavailable||failure||(result?.key===readyKey?result.error:'')
   const update=(fields:Partial<Draft>)=>change({...draft,...fields})
   const commit=()=>{
-    if(!source)return
+    if(!source||kind==='portrait')return
     try{
       create({...sampleRaster(source.raster,settings.max,draft.depth),title:source.title,kind,thumbnail:source.thumbnail})
     }catch(e){
@@ -48,9 +64,10 @@ export function Studio({draft,change,close,create,replacing,unavailable}:Props){
   }
 
   return <Panel title="创意工坊" english="PARTICLE STUDIO" variant="docked" className="studio-panel" close={close}>
-    <div className="studio-tabs" role="group" aria-label="创作素材">
+    <div className="studio-tabs studio-tabs-3" role="group" aria-label="创作素材">
       <button aria-pressed={kind==='text'} onClick={()=>update({kind:'text'})}><b>Aa</b><span>文字</span></button>
-      <button aria-pressed={kind==='image'} onClick={()=>update({kind:'image'})}><Icon name="image" size={15}/><span>图片</span></button>
+      <button aria-pressed={kind==='image'} onClick={()=>update({kind:'image'})}><Icon name="image" size={14}/><span>图片</span></button>
+      <button aria-pressed={kind==='portrait'} onClick={()=>update({kind:'portrait'})}><Icon name="face" size={14}/><span>3D 人像</span></button>
     </div>
 
     {kind==='text'?<>
@@ -77,7 +94,7 @@ export function Studio({draft,change,close,create,replacing,unavailable}:Props){
           </button>)}
         </div>
       </div>
-    </>:<>
+    </>:kind==='image'?<>
       <input ref={input} type="file" accept="image/*" hidden aria-label="选择图片文件" onChange={e=>{const f=e.target.files?.[0];if(f)update({file:f});e.target.value=''}}/>
       <button className="upload" onClick={()=>input.current?.click()}>
         <span className="upload-badge"><Icon name="image" size={18}/></span>
@@ -90,17 +107,53 @@ export function Studio({draft,change,close,create,replacing,unavailable}:Props){
         <input type="checkbox" checked={removeBackground} onChange={e=>update({removeBackground:e.target.checked})}/>
         <span>去除边缘相连的纯色背景</span>
       </label>
+    </>:<>
+      <div className="portrait-card">
+        <div className="portrait-status">
+          <span className={`portrait-dot${faceDetected?' is-ready':camera==='on'?' is-wait':''}`}/>
+          <div>
+            <strong>{capturingFace?'正在抠像并构建 3D 面部深度…':faceDetected?'已锁定 478 点 3D 人脸':camera==='on'?'请正对摄像头以便锁定人脸':'点击下方按钮自动开启摄像头'}</strong>
+            <small>支持隔空「双手食指指向脸部」保持 0.5 秒自动汇聚</small>
+          </div>
+        </div>
+        <button
+          className="primary portrait-capture-btn"
+          disabled={!!unavailable||capturingFace}
+          onClick={onCaptureFace}
+        >
+          <Icon name="face" size={16}/>
+          <span>{capturingFace?'正在汇聚粒子面容…':hasPortrait?'重新捕捉当前人脸':'捕捉当前人脸（3D 粒子面容）'}</span>
+        </button>
+      </div>
+
+      <div className="portrait-toggles">
+        <label className="toggle-row compact">
+          <span>实时表情跟随<small>随转头、眨眼、微笑与张嘴实时律动</small></span>
+          <input type="checkbox" checked={liveExpression} onChange={e=>onToggleLiveExpression(e.target.checked)}/>
+          <b aria-hidden="true"/>
+        </label>
+        <label className="toggle-row compact">
+          <span>科幻全息扫描线<small>冰青星金全息投影与动态扫描波纹</small></span>
+          <input type="checkbox" checked={hologram} onChange={e=>onToggleHologram(e.target.checked)}/>
+          <b aria-hidden="true"/>
+        </label>
+      </div>
     </>}
 
-    <div className="proof">
+    {kind!=='portrait'&&<div className="proof">
       <span>采样预览</span>
       {source
         ?<img src={source.thumbnail} alt="将采样为粒子的内容"/>
         :<small>{error?'等待有效素材':kind==='image'&&!file?'拖入或选择一张图片':'正在采样…'}</small>}
-    </div>
+    </div>}
+
+    {kind==='portrait'&&portraitThumbnail&&<div className="proof portrait-proof">
+      <span>当前人像</span>
+      <img src={portraitThumbnail} alt="已捕捉的 3D 人像缩略图"/>
+    </div>}
 
     <label className="range studio-range">
-      <span>浮雕深度<output>{Math.round(draft.depth*100)}%</output></span>
+      <span>{kind==='portrait'?'3D 立体深度':'浮雕深度'}<output>{Math.round(draft.depth*100)}%</output></span>
       <input
         type="range"
         min="0"
@@ -114,10 +167,10 @@ export function Studio({draft,change,close,create,replacing,unavailable}:Props){
 
     {error&&<p className="studio-error" role="alert">{error}</p>}
 
-    <button className="primary create-art" disabled={!source||!!unavailable} onClick={commit}>
+    {kind!=='portrait'&&<button className="primary create-art" disabled={!source||!!unavailable} onClick={commit}>
       <Icon name="studio" size={16}/>
       <span>生成粒子作品</span>
-    </button>
-    <p className="studio-local">{replacing?'生成后将平滑替换当前页面的自定义作品。':'素材完全在本机处理，作品保留于当前会话。'}</p>
+    </button>}
+    <p className="studio-local">{kind==='portrait'?'五官区域 2× 密度增强 · 智能离线抠图，全程仅在本机运算。':replacing?'生成后将平滑替换当前页面的自定义作品。':'素材完全在本机处理，作品保留于当前会话。'}</p>
   </Panel>
 }

@@ -1,7 +1,9 @@
 import {useCallback,useEffect,useRef,useState} from 'react'
 import {ArtScene,type Stats} from '../scene/scene'
 import {HandTracker,type CameraStatus} from '../camera/tracker'
+import {FaceTracker,type FaceSnapshot} from '../camera/face-tracker'
 import {GestureRecognizer} from '../gestures/recognizer'
+import {FacePointTrigger} from '../gestures/face-point'
 import {settings,forms} from '../config'
 import {Icon,Mark,type IconName} from '../components/icons'
 import {CameraPreview,type CameraFeedback} from '../components/camera-preview'
@@ -11,7 +13,9 @@ import type {Shape} from '../particles/shapes'
 import {Studio} from '../components/studio'
 import {initialDraft,type Draft} from '../studio/source'
 import type {Artwork} from '../studio/sampling'
+import {deformPortrait,samplePortrait} from '../studio/portrait'
 import {StudioGesture,type StudioAction,type StudioHoldState} from '../studio/gesture'
+import {playPortraitChime} from '../audio/chime'
 
 const number=(n:number)=>n.toLocaleString('en-US')
 const names:Record<CameraStatus,string>={
@@ -23,6 +27,7 @@ const names:Record<CameraStatus,string>={
 }
 const themes=['dandelion','butterfly','flower','moon','custom'] as const
 const help:[IconName,string,string][]=[
+  ['face','双手指脸 · 3D 粒子面容','双手食指同时指向自己脸部保持 0.5 秒，自动抠像并汇聚成 3D 立体粒子面容。'],
   ['hand','张开手掌 · 引导','移动掌心，带动附近的粒子旋转流动。'],
   ['pinch','指尖捏合 · 聚集','捏住拇指和食指，把光球拖到想要的位置。松开手指，粒子会散回原形。'],
   ['burst','握拳再张开 · 爆发','先握紧拳头蓄能，再张开手掌释放粒子。'],
@@ -33,6 +38,11 @@ const help:[IconName,string,string][]=[
 export function App(){
   const host=useRef<HTMLDivElement>(null),video=useRef<HTMLVideoElement>(null)
   const scene=useRef<ArtScene|null>(null),tracker=useRef<HandTracker|null>(null)
+  const faceTracker=useRef<FaceTracker|null>(null)
+  const facePoint=useRef(new FacePointTrigger())
+  const lastFaceRef=useRef<FaceSnapshot|null>(null)
+  const capturingRef=useRef(false)
+  const pendingCaptureRef=useRef(false)
   const cameraFeedback=useRef<CameraFeedback>(null)
   const gesture=useRef(new GestureRecognizer()),index=useRef(0),sensitivity=useRef(1)
   const [form,setForm]=useState(0),[active,setActive]=useState(false),[paused,setPaused]=useState(false)
@@ -42,12 +52,21 @@ export function App(){
   const [graphics,setGraphics]=useState(''),[retry,setRetry]=useState(0),[shapes,setShapes]=useState<Shape[]>([])
   const [stats,setStats]=useState<Stats>({fps:0,count:settings.initial,bloom:true}),[density,setDensity]=useState(settings.initial)
   const [power,setPower]=useState(1),[sense,setSense]=useState(1),[preview,setPreview]=useState(true),[full,setFull]=useState(false)
+  const [soundEnabled,setSoundEnabled]=useState(true)
   const [hand,setHand]=useState('等待手势'),[hint,setHint]=useState(false)
   const [hold,setHold]=useState<StudioHoldState>({action:null,progress:0})
+  const [faceCharge,setFaceCharge]=useState(0)
+  const [faceDetected,setFaceDetected]=useState(false)
+  const [capturingFace,setCapturingFace]=useState(false)
+  const [liveExpression,setLiveExpression]=useState(true)
+  const [hologram,setHologram]=useState(false)
   const [draft,setDraft]=useState<Draft>(initialDraft),[work,setWork]=useState<Artwork|null>(null),[scattered,setScattered]=useState(false)
   const workRef=useRef<Artwork|null>(null),spreadRef=useRef(false),studioGesture=useRef(new StudioGesture())
-  const panelRef=useRef(panel)
+  const panelRef=useRef(panel),liveExprRef=useRef(liveExpression),soundRef=useRef(soundEnabled),draftDepthRef=useRef(draft.depth)
   panelRef.current=panel
+  liveExprRef.current=liveExpression
+  soundRef.current=soundEnabled
+  draftDepthRef.current=draft.depth
 
   const studioAction=useCallback((action:StudioAction)=>{
     if(index.current!==4)return
@@ -66,12 +85,62 @@ export function App(){
     index.current=next;scene.current?.select(next);setForm(next)
   },[])
 
-  const create=useCallback((art:Artwork)=>{
+  const create=useCallback((art:Artwork,options?:{swirl?:boolean;shock?:boolean})=>{
     if(!scene.current)return
-    workRef.current=art;setWork(art);scene.current.loadArtwork(art);choose(4);studioAction('reform')
+    workRef.current=art;setWork(art);scene.current.loadArtwork(art,options);choose(4);studioAction('reform')
     studioGesture.current.reset();setHold({action:null,progress:0})
     setActive(true);setPaused(false);setPure(false);setPanel(null)
   },[choose,studioAction])
+
+  /** 抓拍当前用户人脸并汇聚为 3D 粒子面容（含五官 2× 增强、星尘漩涡、冲击波与空灵音效） */
+  const captureUserFace=useCallback(async(explicitFace?:FaceSnapshot|null)=>{
+    if(capturingRef.current)return
+    const v=video.current
+    if(!v||!v.srcObject||v.readyState<2){
+      pendingCaptureRef.current=true
+      setActive(true);setPaused(false);setPure(false)
+      void tracker.current?.start()
+      return
+    }
+    const ft=faceTracker.current??(faceTracker.current=new FaceTracker())
+    await ft.ensureFaceLandmarker()
+    const snapshot=explicitFace??lastFaceRef.current??ft.detect(v,performance.now(),true)
+    if(!snapshot){
+      setErr('未检测到清晰人脸，请正对摄像头后再试。')
+      return
+    }
+    capturingRef.current=true
+    pendingCaptureRef.current=false
+    setCapturingFace(true)
+    setFaceCharge(0)
+    scene.current?.setFaceCharge(0)
+    facePoint.current.markCaptured(performance.now())
+    try{
+      const captured=await ft.capturePortrait(v,snapshot)
+      const ctx=captured.canvas.getContext('2d',{willReadFrequently:true})
+      if(!ctx)throw new Error('无法读取人像抠图画布。')
+      const raster=ctx.getImageData(0,0,captured.canvas.width,captured.canvas.height)
+      const portraitArt=samplePortrait(
+        raster,
+        captured.depthGrid,
+        captured.gridSize,
+        captured.face,
+        captured.crop,
+        settings.max,
+        draftDepthRef.current,
+        captured.thumbnail,
+        '3D 粒子面容'
+      )
+      setErr('')
+      create(portraitArt,{swirl:true,shock:true})
+      playPortraitChime(!soundRef.current)
+    }catch(e){
+      setErr((e as Error).message||'3D 人像捕捉失败，请调整光线后重试。')
+    }finally{
+      capturingRef.current=false
+      setCapturingFace(false)
+    }
+  },[create])
 
   useEffect(()=>{
     const importFile=(file:File)=>{setDraft(d=>({...d,kind:'image',file}));setPure(false);setPanel('studio')}
@@ -115,16 +184,64 @@ export function App(){
   useEffect(()=>{
     let previousName='等待手势'
     let lastHoldBucket=-1
+    let lastFaceChargeBucket=-1
+    let lastFaceFlag=false
+    const ft=faceTracker.current??(faceTracker.current=new FaceTracker())
     const cam=new HandTracker(video.current!,(s,message)=>{
       setCamera(s);setErr(message??'')
+      if(s==='on'){
+        void ft.ensureFaceLandmarker()
+      }
       if(s!=='on'){
-        studioGesture.current.reset();gesture.current.reset();scene.current?.input.clearHand()
+        studioGesture.current.reset();gesture.current.reset();facePoint.current.reset();ft.reset()
+        lastFaceRef.current=null;pendingCaptureRef.current=false
+        scene.current?.input.clearHand();scene.current?.setFaceCharge(0)
         previousName='等待手势';setHand(previousName)
         lastHoldBucket=-1;setHold({action:null,progress:0})
+        lastFaceChargeBucket=-1;setFaceCharge(0)
+        if(lastFaceFlag){lastFaceFlag=false;setFaceDetected(false)}
       }
     },(hands,sampledAt)=>{
-      cameraFeedback.current?.update(hands)
       const v=video.current,now=performance.now()
+      const hasPortraitRig=index.current===4&&!!workRef.current?.rig&&liveExprRef.current&&!spreadRef.current
+      const highFreq=hands.length>=2||hasPortraitRig||pendingCaptureRef.current
+      const face=v?ft.detect(v,now,highFreq):null
+      lastFaceRef.current=face
+      const hasFace=!!face
+      if(hasFace!==lastFaceFlag){lastFaceFlag=hasFace;setFaceDetected(hasFace)}
+
+      // 若用户通过按钮发起抓拍且刚完成自动开摄像头，检测到人脸即自动抓拍
+      if(pendingCaptureRef.current&&face&&!capturingRef.current){
+        void captureUserFace(face)
+      }
+
+      // 实时表情驱动 3D 数字分身
+      if(hasPortraitRig&&face&&workRef.current?.rig&&!capturingRef.current){
+        const liveXyz=deformPortrait(workRef.current.rig,face)
+        scene.current?.updatePortraitPose(liveXyz)
+      }
+
+      // 优先检测「双手指脸 0.5s 汇聚 3D 粒子面容」（优先级高于双手塑形）
+      const fp=facePoint.current.update(hands,face,now)
+      cameraFeedback.current?.update(hands,face,fp)
+      const chargeBucket=fp.active?Math.round(fp.progress*20):0
+      if(chargeBucket!==lastFaceChargeBucket){
+        lastFaceChargeBucket=chargeBucket
+        setFaceCharge(fp.active?fp.progress:0)
+      }
+      scene.current?.setFaceCharge(fp.active?fp.progress:0)
+
+      if(fp.triggered){
+        gesture.current.reset();scene.current?.input.clearHand()
+        void captureUserFace(face)
+        return
+      }
+      if(fp.active){
+        gesture.current.reset();scene.current?.input.clearHand()
+        if(previousName!=='双手指脸蓄能'){previousName='双手指脸蓄能';setHand(previousName)}
+        return
+      }
+
       const f=gesture.current.update(hands,sampledAt,sensitivity.current,v?.videoHeight?v.videoWidth/v.videoHeight:4/3,index.current===4)
       scene.current?.input.accept(f,now,sampledAt)
       if(f.name!==previousName){previousName=f.name;setHand(f.name)}
@@ -142,11 +259,17 @@ export function App(){
       }
     })
     tracker.current=cam
-    return()=>{cam.stop(false);tracker.current=null}
-  },[choose,studioAction])
+    return()=>{cam.stop(false);tracker.current=null;ft.dispose();faceTracker.current=null}
+  },[choose,studioAction,captureUserFace])
 
   useEffect(()=>{scene.current?.density(density)},[density,retry])
   useEffect(()=>{scene.current?.intensity(power)},[power,retry])
+  useEffect(()=>{scene.current?.setHologram(hologram)},[hologram,retry])
+  useEffect(()=>{
+    if(!liveExpression&&workRef.current?.rig){
+      scene.current?.updatePortraitPose(workRef.current.rig.baseXyz)
+    }
+  },[liveExpression])
   useEffect(()=>{sensitivity.current=sense},[sense])
 
   useEffect(()=>{
@@ -216,9 +339,14 @@ export function App(){
   }
 
   const custom=form===4&&!!work
+  const isPortrait=custom&&work.kind==='portrait'
   const studioOpen=panel==='studio'
   const current=custom
-    ?{name:work.kind==='text'?'Type Study':'Image Relief',cn:work.title,line:'张掌打散，握拳重组，食指拨动星尘。'}
+    ?{
+      name:work.kind==='portrait'?'3D Portrait':work.kind==='text'?'Type Study':'Image Relief',
+      cn:work.title,
+      line:work.kind==='portrait'?'五官增强 3D 粒子面容，支持实时表情跟随与科幻全息投影。':'张掌打散，握拳重组，食指拨动星尘。'
+    }
     :forms[form]
   const theme=themes[custom?4:form]
   const handLabel=camera==='on'?(custom&&hand==='手掌引导'?'张掌打散':custom&&hand==='握拳蓄能'?'握拳重组':hand):'鼠标模式'
@@ -273,7 +401,7 @@ export function App(){
         <i aria-hidden="true"/>
         <span>{custom?'PARTICLE STUDIO':'PARTICLE FORM'}</span>
         <em>/</em>
-        <span>{custom?(work.kind==='text'?'TYPE':'IMAGE'):String(form+1).padStart(2,'0')}</span>
+        <span>{custom?(work.kind==='portrait'?'PORTRAIT':work.kind==='text'?'TYPE':'IMAGE'):String(form+1).padStart(2,'0')}</span>
       </div>
       <div key={form} className="form-copy">
         {custom
@@ -317,6 +445,17 @@ export function App(){
         <button className={`bar-btn${!scattered?' active':''}`} disabled={paused} aria-pressed={!scattered} onClick={()=>studioAction('reform')}>
           <Icon name="orbit" size={14}/><span>重组</span>
         </button>
+        {isPortrait&&<>
+          <button className={`bar-btn${liveExpression?' active':''}`} aria-pressed={liveExpression} onClick={()=>setLiveExpression(v=>!v)} title="实时表情跟随">
+            <Icon name="sparkle" size={14}/><span>表情</span>
+          </button>
+          <button className="bar-btn" disabled={capturingFace} onClick={()=>void captureUserFace()} title="重新捕捉 3D 人像">
+            <Icon name="face" size={14}/><span>重拍</span>
+          </button>
+        </>}
+        <button className={`bar-btn${hologram?' active':''}`} aria-pressed={hologram} onClick={()=>setHologram(v=>!v)} title="切换科幻全息扫描线">
+          <Icon name="hologram" size={14}/><span>全息</span>
+        </button>
         <button className="bar-btn" onClick={()=>setPanel('studio')}>
           <Icon name="edit" size={14}/><span>微调</span>
         </button>
@@ -330,8 +469,12 @@ export function App(){
       </button>
     </div>}
 
-    {/* 手势蓄能进度反馈环（自定义作品张掌/握拳保持 0.36 秒触发时显示） */}
-    {hold.action&&hold.progress>0.06&&<div className="hold-pill" role="status" aria-live="polite">
+    {/* 手势蓄能进度反馈环：优先展示粉金双手指脸汇聚充能，其次展示打散/重组蓄能 */}
+    {faceCharge>0.03&&<div className="hold-pill face-mode" role="status" aria-live="polite">
+      <span>双手指脸 · 正在汇聚 3D 粒子面容 ({Math.round(faceCharge*100)}%)</span>
+      <div className="hold-track"><b style={{transform:`scaleX(${faceCharge})`}}/></div>
+    </div>}
+    {!(faceCharge>0.03)&&hold.action&&hold.progress>0.06&&<div className="hold-pill" role="status" aria-live="polite">
       <span>{hold.action==='scatter'?'保持张掌 · 即将打散':'保持握拳 · 即将重组'}</span>
       <div className="hold-track"><b style={{transform:`scaleX(${hold.progress})`}}/></div>
     </div>}
@@ -424,7 +567,24 @@ export function App(){
         :<button aria-label="关闭提示" onClick={()=>setErr('')}><Icon name="close" size={15}/></button>}
     </div>}
 
-    {studioOpen&&<Studio unavailable={graphics} replacing={!!work} draft={draft} change={setDraft} close={close} create={create}/>}
+    {studioOpen&&<Studio
+      unavailable={graphics}
+      replacing={!!work}
+      draft={draft}
+      change={setDraft}
+      close={close}
+      create={create}
+      camera={camera}
+      faceDetected={faceDetected}
+      capturingFace={capturingFace}
+      hasPortrait={work?.kind==='portrait'}
+      portraitThumbnail={work?.kind==='portrait'?work.thumbnail:undefined}
+      liveExpression={liveExpression}
+      hologram={hologram}
+      onCaptureFace={()=>void captureUserFace()}
+      onToggleLiveExpression={setLiveExpression}
+      onToggleHologram={setHologram}
+    />}
 
     {panel==='guide'&&<Panel title="手势指南" english="GESTURE GUIDE" close={close}>
       {custom&&<p className="panel-note">自定义作品中，张掌保持约半秒打散，握拳保持约半秒重组。食指可局部拨动，双手可移动、缩放和倾转作品。D / R 或画布双击也可控制聚散。</p>}
@@ -445,8 +605,13 @@ export function App(){
       <Range label="效果强度" value={power} min={.35} max={1.8} step={.05} display={Math.round(power*100)+'%'} change={setPower}/>
       <Range label="手势灵敏度" value={sense} min={.65} max={1.65} step={.05} display={Math.round(sense*100)+'%'} change={setSense}/>
       <label className="toggle-row">
-        <span>摄像头预览<small>显示镜像画面与手部追踪框</small></span>
+        <span>摄像头预览<small>显示镜像画面与手部/人脸追踪框</small></span>
         <input type="checkbox" checked={preview} onChange={e=>setPreview(e.target.checked)}/>
+        <b aria-hidden="true"/>
+      </label>
+      <label className="toggle-row">
+        <span>星尘汇聚音效<small>抓拍 3D 粒子面容时播放空灵和弦</small></span>
+        <input type="checkbox" checked={soundEnabled} onChange={e=>setSoundEnabled(e.target.checked)}/>
         <b aria-hidden="true"/>
       </label>
       <p className="panel-note"><Icon name="camera" size={16}/><span>摄像头画面与创意工坊素材均仅在本机处理。</span></p>

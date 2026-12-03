@@ -2,14 +2,14 @@ export const vertex = `
 attribute vec3 a1,a2,a3,c0,c1,c2,c3;
 #ifdef ARTWORK
 attribute vec3 artP0,artP1,artC0,artC1;
-uniform float artWeight,artBlend,artSpread,artSpacing;
+uniform float artWeight,artBlend,artSpread,artSpacing,artSwirl;
 #endif
 attribute float seed;
 uniform vec4 weights;
-uniform float time,pointScale,power,burst,ripple,field,gather,scale,tilt,turn;
+uniform float time,pointScale,power,burst,ripple,field,gather,scale,tilt,turn,faceCharge,shockAge,hologram;
 uniform vec2 origin,hand,velocity,wave;
 varying vec3 ink;
-varying float alpha,glint;
+varying float alpha,glint,vWorldY,vHologram;
 mat2 rot(float a){return mat2(cos(a),sin(a),-sin(a),cos(a));}
 vec3 dye(float t){
   vec3 ice=vec3(.42,.74,1.), lilac=vec3(.70,.63,.99), rose=vec3(.97,.74,.88), gold=vec3(1.,.88,.66);
@@ -37,8 +37,19 @@ void main(){
   vec3 sculpture=mix(rest,dust,artSpread);
   sculpture.xy=rot(sin(artSpread*3.14159)*(.7+seed*1.7))*sculpture.xy;
   sculpture.z+=sin(artSpread*3.14159)*sin(seed*77.)*.75;
+  // 抓拍瞬间 3D 星尘漩涡高速聚拢为人像
+  if(artSwirl>.001){
+    sculpture.xy=rot(artSwirl*(2.5+seed*3.2))*sculpture.xy*(1.+artSwirl*.68);
+    sculpture.z+=artSwirl*sin(seed*91.+time*2.2)*1.35;
+  }
   p=mix(p,sculpture,artWeight);
   #endif
+  // 双手指脸蓄力期间：柔和向心收束微吸力
+  if(faceCharge>.001){
+    float pull=faceCharge*.22;
+    p.xy=rot(faceCharge*(.38+seed*.45))*p.xy*(1.-pull*.35);
+    p.z+=faceCharge*sin(seed*53.+time*5.)*.18;
+  }
   p.xz=rot(.08*sin(time*.14)+tilt*.85)*p.xz;p.xy=rot(turn)*p.xy;
   p*=scale;p.xy+=origin;
   vec2 delta=p.xy-hand;float dist=length(delta),fall=exp(-dist*dist*.71)*field*power;
@@ -50,14 +61,21 @@ void main(){
   float rd=length(p.xy-wave);
   float rippleBand=exp(-pow((rd-ripple*3.1)*5.2,2.))*exp(-ripple*1.3);
   p.xy+=normalize(p.xy-wave+.0001)*rippleBand*.30*power;
+  // 汇聚瞬间环形星尘冲击波
+  float sd=length(p.xy-origin);
+  float shockBand=exp(-pow((sd-shockAge*4.4)*3.8,2.))*exp(-shockAge*1.55)*step(shockAge,3.2);
+  p.xy+=normalize(p.xy-origin+.0001)*shockBand*.26;
+  p.z+=shockBand*.35;
   p=mix(p,vec3(hand,0.)+sphere,clamp(gather,0.,1.));
+  vWorldY=p.y-origin.y;
+  vHologram=hologram;
   vec4 mv=modelViewMatrix*vec4(p,1.);
   gl_Position=projectionMatrix*mv;
   float spark=step(.974,seed)*smoothstep(.36,.92,col.y);
   glint=max(col.z,spark)*(.72+.28*sin(time*1.25+seed*23.));
   float sz=(1.50+1.68*seed+glint*5.6)*pointScale*12./(-mv.z);
   gl_PointSize=clamp(sz,1.,28.);
-  ink=dye(col.x)+vec3(.20,.15,.13)*(gather+rippleBand);
+  ink=dye(col.x)+vec3(.20,.15,.13)*(gather+rippleBand)+vec3(.24,.15,.22)*faceCharge*.45+vec3(.22,.28,.34)*shockBand;
   alpha=col.y*(.78+.27*seed)*(.76+.24*power);
   #ifdef ARTWORK
   float sparkArt=step(.984,seed)*(.68+.32*sin(time*1.65+seed*200.));
@@ -65,20 +83,34 @@ void main(){
   float artSize=clamp(spacing*(1.78+.78*seed)+sparkArt*2.4*pointScale,1.05,7.4*pointScale);
   gl_PointSize=mix(gl_PointSize,artSize,artWeight);
   glint=mix(glint,sparkArt,artWeight);
-  ink=mix(ink,mix(artC0,artC1,artBlend)+.10*rippleBand+vec3(.06,.05,.08)*sparkArt,artWeight);
+  ink=mix(ink,mix(artC0,artC1,artBlend)+.10*rippleBand+vec3(.06,.05,.08)*sparkArt+vec3(.20,.14,.22)*faceCharge*.42+vec3(.18,.26,.34)*shockBand,artWeight);
   alpha=mix(alpha,clamp(spacing*spacing*1.52,.11,.94)*(.76+.24*seed)*(.88+.12*power),artWeight);
   #endif
   alpha*=mix(1.,.19+.19*seed,smoothstep(.86,1.,gather));
 }`
 
 export const fragment = `
-varying vec3 ink;varying float alpha,glint;
+uniform float time;
+varying vec3 ink;varying float alpha,glint,vWorldY,vHologram;
 void main(){
  vec2 uv=gl_PointCoord-.5;float r=length(uv)*2.;
  if(r>1.)discard;
  float dotLight=exp(-5.4*r*r);
  float core=glint*(exp(-24.*abs(uv.x))*exp(-5.*abs(uv.y))+exp(-24.*abs(uv.y))*exp(-5.*abs(uv.x)))*.38;
- gl_FragColor=vec4(ink,clamp((dotLight+core)*alpha,0.,1.));
+ vec3 finalInk=ink;
+ float finalAlpha=(dotLight+core)*alpha;
+ // 科幻全息扫描线模式：冰青星金全息映射 + 流动扫描波纹 + 细密栅格（控光防过曝）
+ if(vHologram>.005){
+   float luma=dot(ink,vec3(.2126,.7152,.0722));
+   vec3 holoBase=mix(vec3(.14,.58,.92),vec3(.62,.94,1.),smoothstep(.15,.88,luma));
+   float scanWave=.5+.5*sin(vWorldY*16.-time*3.8);
+   float scanBright=pow(scanWave,5.);
+   float grid=.84+.16*sin(vWorldY*68.);
+   vec3 holoCol=(holoBase*grid+vec3(.24,.32,.40)*scanBright)*.88;
+   finalInk=mix(finalInk,holoCol,vHologram);
+   finalAlpha*=mix(1.,.82+.28*scanBright,vHologram);
+ }
+ gl_FragColor=vec4(finalInk,clamp(finalAlpha,0.,1.));
 }`
 
 export const starVertex=`

@@ -4,12 +4,13 @@ import type {Artwork} from '../studio/sampling'
 const ease=(x:number)=>x*x*(3-2*x)
 const approach=(value:number,target:number,step:number)=>value<target?Math.min(target,value+step):Math.max(target,value-step)
 export class ArtworkLayer{
-  readonly uniforms={artWeight:{value:0},artBlend:{value:1},artSpread:{value:0},artSpacing:{value:1}}
+  readonly uniforms={artWeight:{value:0},artBlend:{value:1},artSpread:{value:0},artSpacing:{value:1},artSwirl:{value:0}}
   active=false
   scattered=false
   private visibility=0
   private transition=1
   private spread=0
+  private swirl=0
   private hasData=false
   private areas=[1,1]
   private positions:BufferAttribute[]
@@ -22,7 +23,7 @@ export class ArtworkLayer{
     })
     this.positions=pair('artP');this.colors=pair('artC')
   }
-  load(work:Artwork){
+  load(work:Artwork,withSwirl=false){
     const blend=ease(this.transition)
     // 中途换稿时，以屏幕当时的插值坐标作为新起点；显存缓冲只创建一次。
     const write=(pair:BufferAttribute[],next:Float32Array)=>{
@@ -34,13 +35,28 @@ export class ArtworkLayer{
     write(this.positions,work.xyz);write(this.colors,work.rgb)
     this.areas=[this.hasData?this.areas[0]+(this.areas[1]-this.areas[0])*blend:work.area,work.area]
     this.transition=this.hasData?0:1;this.hasData=true;this.active=true;this.scattered=false
+    this.swirl=withSwirl?1:0
+  }
+  /** 实时表情驱动：直接增量刷新目标粒子位置缓冲 */
+  updateLivePositions(xyz:Float32Array){
+    if(!this.hasData)return
+    const to=this.positions[1].array as Float32Array
+    to.set(xyz)
+    this.positions[1].needsUpdate=true
+    if(this.transition>=0.99){
+      const from=this.positions[0].array as Float32Array
+      from.set(xyz)
+      this.positions[0].needsUpdate=true
+    }
   }
   update(dt:number,pixelsPerUnit:number,count:number,ratio:number){
     this.visibility=approach(this.visibility,this.active?1:0,dt/.98)
     this.transition=Math.min(1,this.transition+dt/1.2)
     this.spread=approach(this.spread,this.scattered?1:0,dt/(this.scattered?.90:1.22))
+    this.swirl=Math.max(0,this.swirl-dt/1.35)
     const u=this.uniforms,b=ease(this.transition)
     u.artWeight.value=ease(this.visibility);u.artBlend.value=b;u.artSpread.value=ease(this.spread)
+    u.artSwirl.value=this.swirl*this.swirl
     const area=this.areas[0]+(this.areas[1]-this.areas[0])*b
     u.artSpacing.value=Math.sqrt(area/count)*pixelsPerUnit*ratio
   }

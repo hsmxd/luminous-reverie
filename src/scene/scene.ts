@@ -38,6 +38,10 @@ export class ArtScene{
   private layoutMode:LayoutMode='welcome'
   private originX=0;private originY=0
   private targetOriginX=0;private targetOriginY=0
+  private cameraZ=12;private targetCameraZ=12;private cameraPulse=0
+  private faceCharge=0;private targetFaceCharge=0
+  private shockAge=20
+  private hologram=0;private targetHologram=0
   private cap:number=settings.initial;private count:number=settings.initial
   private elapsed=0;private frames=0;private slow=0;private fast=0
   private ratio=1;private bloom=true;private power=1
@@ -55,7 +59,7 @@ export class ArtScene{
     })
     this.geometry.setAttribute('seed',new T.BufferAttribute(rand,1))
     this.art=new ArtworkLayer(this.geometry,settings.max)
-    const u={...this.art.uniforms,time:{value:0},weights:{value:this.morph.weights},pointScale:{value:1},power:{value:1},burst:{value:20},ripple:{value:20},field:{value:0},gather:{value:0},scale:{value:1},tilt:{value:0},turn:{value:0},origin:{value:new T.Vector2()},hand:{value:new T.Vector2()},wave:{value:new T.Vector2()},velocity:{value:new T.Vector2()}}
+    const u={...this.art.uniforms,time:{value:0},weights:{value:this.morph.weights},pointScale:{value:1},power:{value:1},burst:{value:20},ripple:{value:20},field:{value:0},gather:{value:0},scale:{value:1},tilt:{value:0},turn:{value:0},faceCharge:{value:0},shockAge:{value:20},hologram:{value:0},origin:{value:new T.Vector2()},hand:{value:new T.Vector2()},wave:{value:new T.Vector2()},velocity:{value:new T.Vector2()}}
     this.mat=new T.ShaderMaterial({defines:{ARTWORK:1},vertexShader:sh.vertex,fragmentShader:sh.fragment,uniforms:u,transparent:true,blending:T.AdditiveBlending,depthWrite:false})
     const main=new T.Points(this.geometry,this.mat);main.frustumCulled=false;this.scene.add(main)
     const fibers=dandelionThreads(),fiberGeo=new T.BufferGeometry()
@@ -105,7 +109,23 @@ export class ArtScene{
     if(index<4)this.morph.select(index)
     if(this.paused){this.morph.update(2);this.art.update(2,this.height/this.viewHeight,this.count,this.ratio);this.draw(0,performance.now())}
   }
-  loadArtwork(work:Artwork){this.art.load(work);this.input.reset()}
+  loadArtwork(work:Artwork,options?:{swirl?:boolean;shock?:boolean}){
+    this.art.load(work,!!options?.swirl)
+    this.input.reset()
+    if(options?.shock){
+      this.shockAge=0
+      this.cameraPulse=1
+      this.targetCameraZ=11.35
+    }else{
+      this.targetCameraZ=12
+    }
+  }
+  /** 实时表情驱动：增量更新人像三维粒子坐标 */
+  updatePortraitPose(xyz:Float32Array){this.art.updateLivePositions(xyz)}
+  /** 设置双手指脸蓄力进度（0~1） */
+  setFaceCharge(progress:number){this.targetFaceCharge=clamp(progress,0,1)}
+  /** 切换科幻全息扫描线模式 */
+  setHologram(enabled:boolean){this.targetHologram=enabled?1:0}
   scatterArtwork(scatter:boolean){this.art.scattered=scatter}
   density(cap:number){this.cap=cap;this.count=cap;this.slow=this.fast=0;if(this.paused)this.draw(0,performance.now())}
   intensity(value:number){this.power=value}
@@ -161,10 +181,19 @@ export class ArtScene{
     const follow=1-Math.exp(-dt*7.5)
     this.originX+=(this.targetOriginX-this.originX)*follow
     this.originY+=(this.targetOriginY-this.originY)*follow
+    // 相机轻微推近脉冲（抓拍瞬间优雅推近再回稳）
+    this.cameraPulse=Math.max(0,this.cameraPulse-dt/1.45)
+    const desiredZ=(this.art.active?this.targetCameraZ:12)-Math.sin(this.cameraPulse*Math.PI)*1.35
+    this.cameraZ+=(desiredZ-this.cameraZ)*(1-Math.exp(-dt*4.5))
+    this.camera.position.z=this.cameraZ
+    this.faceCharge+=(this.targetFaceCharge-this.faceCharge)*(1-Math.exp(-dt*12))
+    this.hologram+=(this.targetHologram-this.hologram)*(1-Math.exp(-dt*6))
+    this.shockAge=Math.min(20,this.shockAge+dt)
     const m=this.input.current,u=this.mat.uniforms
     u.time.value=this.time;u.pointScale.value=this.ratio*clamp(this.height/800,.79,1.35)
     u.power.value=this.power;u.burst.value=this.input.burstAge;u.ripple.value=this.input.rippleAge;u.field.value=m.field;u.gather.value=m.gather
     u.scale.value=m.scale;u.tilt.value=m.tilt;u.turn.value=m.rotation
+    u.faceCharge.value=this.faceCharge;u.shockAge.value=this.shockAge;u.hologram.value=this.hologram
     u.origin.value.set(this.originX+m.dx*this.viewWidth,this.originY-m.dy*this.viewHeight)
     const x=(m.x-.5)*this.viewWidth,y=(.5-m.y)*this.viewHeight
     u.hand.value.set(x,y);u.wave.value.set((this.input.rippleX-.5)*this.viewWidth,(.5-this.input.rippleY)*this.viewHeight)

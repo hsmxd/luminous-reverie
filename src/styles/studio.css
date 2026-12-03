@@ -9,6 +9,7 @@
   border:1px solid rgba(255,255,255,.09);
   background:rgba(6,8,16,.55);
 }
+.studio-tabs.studio-tabs-3{grid-template-columns:repeat(3,1fr)}
 .studio-tabs button{
   border:0;
   border-radius:10px;
@@ -173,6 +174,63 @@
   color:#f8b8c8;
   margin:6px 0;
 }
+
+/* 3D 粒子人像工作台样式 */
+.portrait-card{
+  display:grid;
+  gap:12px;
+  padding:13px;
+  border-radius:15px;
+  border:1px solid rgba(249,184,212,.2);
+  background:linear-gradient(155deg,rgba(249,184,212,.09),rgba(130,164,255,.06));
+}
+.portrait-status{
+  display:flex;
+  align-items:flex-start;
+  gap:10px;
+}
+.portrait-status strong{
+  display:block;
+  font-size:13px;
+  font-weight:500;
+  color:#f7f2fb;
+  line-height:1.4;
+}
+.portrait-status small{
+  display:block;
+  margin-top:3px;
+  font-size:11px;
+  color:var(--muted);
+  line-height:1.45;
+}
+.portrait-dot{
+  width:8px;
+  height:8px;
+  margin-top:5px;
+  border-radius:50%;
+  flex:none;
+  background:rgba(255,255,255,.28);
+}
+.portrait-dot.is-wait{background:#f7d59c;box-shadow:0 0 8px rgba(247,213,156,.65)}
+.portrait-dot.is-ready{background:#8deec8;box-shadow:0 0 9px rgba(141,238,200,.85)}
+.portrait-capture-btn{
+  width:100%;
+  padding:11px 14px;
+  background:linear-gradient(135deg,#fce3ef,#f3d0b5);
+  color:#1c1424;
+}
+.portrait-toggles{
+  display:grid;
+  gap:6px;
+  margin:10px 0 6px;
+}
+.toggle-row.compact{
+  padding:9px 11px;
+  border-radius:12px;
+  border:1px solid rgba(255,255,255,.08);
+  background:rgba(255,255,255,.035);
+}
+.portrait-proof{height:84px;margin-top:8px}
 
 @media(max-width:759px){
   .studio-tabs{margin:8px 0 10px}

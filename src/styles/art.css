@@ -607,6 +607,9 @@ footer{
 .camera-frame video,.camera-frame svg{position:absolute;inset:0;width:100%;height:100%;transform:scaleX(-1)}
 .camera-frame video{object-fit:contain}
 .camera-frame svg{fill:none;stroke:#9ef6df;stroke-width:1.6;stroke-linecap:round;filter:drop-shadow(0 0 3px rgba(158,246,223,.45))}
+.camera-frame svg .face-ring{stroke:rgba(248,186,214,.78);stroke-width:1.5;stroke-dasharray:5 4;filter:drop-shadow(0 0 4px rgba(248,186,214,.5))}
+.camera-frame svg .face-charge{stroke:#ffd6a5;stroke-width:2.6;filter:drop-shadow(0 0 6px rgba(255,214,165,.78))}
+.camera-frame svg .face-aim{stroke:rgba(255,204,224,.88);stroke-width:1.4;stroke-dasharray:4 4;filter:drop-shadow(0 0 4px rgba(255,190,218,.65))}
 .camera-readout{
   display:flex;
   align-items:center;
@@ -619,6 +622,15 @@ footer{
 }
 .camera-readout i{width:6px;height:6px;flex:none;border-radius:50%;background:rgba(255,255,255,.35)}
 .camera-readout[data-tracked=true] i{background:#8deec8;box-shadow:0 0 8px rgba(141,238,200,.7)}
+.camera-readout[data-face=true] i{background:#f9b8d4;box-shadow:0 0 10px rgba(249,184,212,.9)}
+.hold-pill.face-mode{
+  border-color:rgba(249,184,212,.45);
+  box-shadow:0 10px 30px rgba(249,164,204,.22),inset 0 1px 0 rgba(255,232,242,.24);
+}
+.hold-pill.face-mode .hold-track b{
+  background:linear-gradient(90deg,#f6a9cb,#ffdcb1);
+  box-shadow:0 0 12px rgba(249,184,212,.75);
+}
 
 /* 错误与状态通知 */
 .notice{

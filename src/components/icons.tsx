@@ -3,7 +3,7 @@ import type {ReactNode} from 'react'
 export type IconName=
   |'camera'|'cameraOff'|'settings'|'full'|'exitFull'|'book'|'play'|'pause'|'close'
   |'cursor'|'hand'|'pinch'|'burst'|'wave'|'dual'|'back'|'check'|'orbit'|'studio'
-  |'image'|'eye'|'eyeOff'|'edit'
+  |'image'|'eye'|'eyeOff'|'edit'|'face'|'hologram'|'sparkle'|'volume'|'volumeOff'
 
 const paths:Record<IconName,ReactNode>={
   studio:<><path d="m12 2 2.1 6.5L21 11l-6.9 2.4L12 20l-2.1-6.6L3 11l6.9-2.5Z"/><path d="m19 3 .7 2.3L22 6l-2.3.7L19 9l-.7-2.3L16 6l2.3-.7Z"/></>,
@@ -28,7 +28,12 @@ const paths:Record<IconName,ReactNode>={
   orbit:<><circle cx="12" cy="12" r="6"/><ellipse cx="12" cy="12" rx="11" ry="3" transform="rotate(-30 12 12)"/></>,
   eye:<><path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12s-3.5 6.5-9.5 6.5S2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.7"/></>,
   eyeOff:<><path d="m3 3 18 18"/><path d="M10.6 5.7A9.7 9.7 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a16.8 16.8 0 0 1-3.3 4.2M6.2 7.2A16.5 16.5 0 0 0 2.5 12s3.5 6.5 9.5 6.5c1.5 0 2.8-.3 4-.9"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></>,
-  edit:<><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></>
+  edit:<><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></>,
+  face:<><path d="M4 9V6a2 2 0 0 1 2-2h3m6 0h3a2 2 0 0 1 2 2v3m0 6v3a2 2 0 0 1-2 2h-3m-6 0H6a2 2 0 0 1-2-2v-3"/><circle cx="9.5" cy="10.5" r="1" fill="currentColor" stroke="none"/><circle cx="14.5" cy="10.5" r="1" fill="currentColor" stroke="none"/><path d="M9.5 15a3.5 3.5 0 0 0 5 0"/></>,
+  hologram:<><path d="M3 7h18M5 12h14M3 17h18"/><path d="M12 3v18" opacity=".45"/></>,
+  sparkle:<><path d="m12 3 1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7Z"/><circle cx="18.5" cy="18.5" r="1.5"/></>,
+  volume:<><path d="M11 5 6 9H3v6h3l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7m3-10a9 9 0 0 1 0 13"/></>,
+  volumeOff:<><path d="M11 5 6 9H3v6h3l5 4V5Z"/><path d="m22 9-6 6m0-6 6 6"/></>
 }
 
 export function Icon({name,size=18}:{name:IconName;size?:number}){

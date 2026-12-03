@@ -5,7 +5,7 @@ export const palettes=[
   {name:'潮汐',colors:['#96f1d7','#80cafa','#a6a8fd']},
   {name:'余晖',colors:['#ffbe81','#fba6bb','#c7a6f6']}
 ] as const
-export type Draft={kind:'text'|'image';text:string;palette:number;file:File|null;removeBackground:boolean;depth:number}
+export type Draft={kind:'text'|'image'|'portrait';text:string;palette:number;file:File|null;removeBackground:boolean;depth:number}
 export const initialDraft:Draft={kind:'text',text:'浮光',palette:0,file:null,removeBackground:false,depth:.55}
 export type Source={raster:Raster;thumbnail:string;title:string}
 function surface(width:number,height:number){

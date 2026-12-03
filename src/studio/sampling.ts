@@ -1,5 +1,6 @@
+import type {PortraitRig} from './portrait'
 export type Raster = {width:number;height:number;data:Uint8ClampedArray}
-export type Artwork = {xyz:Float32Array;rgb:Float32Array;area:number;title:string;kind:'text'|'image';thumbnail:string}
+export type Artwork = {xyz:Float32Array;rgb:Float32Array;area:number;title:string;kind:'text'|'image'|'portrait';thumbnail:string;rig?:PortraitRig}
 type PointCloud = Pick<Artwork,'xyz'|'rgb'|'area'>
 
 // 使用低差异序列取样，降低粒子数量时，前面的粒子仍能覆盖整幅作品。
